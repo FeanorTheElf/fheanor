@@ -25,6 +25,9 @@ use crate::number_ring::*;
 
 mod serialization;
 
+/// Contains [`bound::BoundCircuit`], a self-contained wrapper around [`PlaintextCircuit`]
+/// that stores the ring (and Galois group) the circuit is defined over.
+pub mod bound;
 /// Contains the trait [`evaluator::CircuitEvaluator`] and different implementations, which describe
 /// how to evaluate an arithmetic circuit.
 pub mod evaluator;

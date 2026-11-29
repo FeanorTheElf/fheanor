@@ -9,6 +9,7 @@ use super::*;
 use crate::bgv::eval::AsBGVPlaintext;
 use crate::bgv::noise_estimator::*;
 use crate::boo::Boo;
+use crate::circuit::bound::BoundCircuit;
 use crate::circuit::evaluator::CircuitEvaluator;
 use crate::gadget_product::digits::*;
 use crate::number_ring::galois::{CyclotomicGaloisGroupOps, *};
@@ -151,6 +152,42 @@ pub trait BGVModswitchStrategy<Params: BGVInstantiation> {
     where
         R: RingStore,
         R::Type: AsBGVPlaintext<Params>;
+
+    /// Like [`BGVModswitchStrategy::evaluate_circuit()`], but for a [`BoundCircuit`], which
+    /// already knows the ring its constants live in.
+    ///
+    /// `P` is still required, since it is the ring the circuit is evaluated over (via
+    /// [`AsBGVPlaintext`]), which in general differs from the ring of the circuit constants.
+    /// Panics if the circuit has Galois gates w.r.t. a Galois group that does not act on `P`.
+    fn evaluate_bound_circuit<R>(
+        &self,
+        circuit: &BoundCircuit<R>,
+        P: &PlaintextRing<Params>,
+        C_master: &CiphertextRing<Params>,
+        inputs: &[ModulusAwareCiphertext<Params, Self>],
+        rk: Option<&RelinKey<Params>>,
+        gks: &[(GaloisGroupEl, KeySwitchKey<Params>)],
+        debug_sk: Option<&SecretKey<Params>>,
+    ) -> Vec<ModulusAwareCiphertext<Params, Self>>
+    where
+        R: RingStore,
+        R::Type: AsBGVPlaintext<Params>,
+        Self: Sized,
+    {
+        if let Some(galois_group) = circuit.galois_group() {
+            assert!(galois_group.get_group() == P.acting_galois_group().get_group());
+        }
+        self.evaluate_circuit(
+            circuit.circuit(),
+            circuit.ring(),
+            P,
+            C_master,
+            inputs,
+            rk,
+            gks,
+            debug_sk,
+        )
+    }
 
     /// Returns the info that describes a freshly encrypted ciphertext, w.r.t. a secret
     /// key of hamming weight `sk_hwt`, or a uniformly ternary secret key if `sk_hwt = None`.

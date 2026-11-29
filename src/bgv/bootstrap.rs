@@ -11,11 +11,12 @@ use crate::bgv::eval::{AsBGVPlaintext, EncodedBGVPlaintextRing, EncodedBGVPlaint
 use crate::bgv::modswitch::*;
 use crate::bgv::noise_estimator::CiphertextDescriptor;
 use crate::bgv::*;
-use crate::circuit::*;
+use crate::circuit::bound::BoundCircuit;
 use crate::filename_keys;
 use crate::lin_transform::{composite, pow2};
 use crate::number_ring::galois::*;
 use crate::poly_eval::digit_extract::DigitExtract;
+use crate::poly_eval::digit_extract::bound::BoundDigitExtract;
 
 /// Precomputed public data that is required to bootstrap BGV ciphertexts
 /// over a fixed plaintext and ciphertext ring.
@@ -25,12 +26,12 @@ where
     Strategy: BGVModswitchStrategy<Inst>,
 {
     modswitch_strategy: Strategy,
-    digit_extract: DigitExtract<Inst::PlaintextRing>,
-    slots_to_coeffs_thin: PlaintextCircuit<EncodedBGVPlaintextRingBase<Inst>>,
-    coeffs_to_slots_thin: PlaintextCircuit<EncodedBGVPlaintextRingBase<Inst>>,
-    plaintext_ring_hierarchy: Vec<PlaintextRing<Inst>>,
-    original_plaintext_ring: EncodedBGVPlaintextRing<Inst>,
-    intermediate_plaintext_ring: EncodedBGVPlaintextRing<Inst>,
+    /// defined over `R/p^rR, ..., R/p^eR`
+    digit_extract: BoundDigitExtract<PlaintextRing<Inst>>,
+    /// defined over (the encoded version of) `R/p^rR`
+    slots_to_coeffs_thin: BoundCircuit<EncodedBGVPlaintextRing<Inst>>,
+    /// defined over (the encoded version of) `R/p^eR`
+    coeffs_to_slots_thin: BoundCircuit<EncodedBGVPlaintextRing<Inst>>,
     tmp_coprime_modulus_plaintext: PlaintextRing<Inst>,
     slots_to_coeffs_rns_factors: usize,
 }
@@ -62,12 +63,12 @@ where
     ///  - `C` is the ciphertext ring over which a to-be-bootstrapped input ciphertext should be
     ///    defined
     ///  - `slots_to_coeffs_thin` is the circuit which is used to compute the Slots-to-Coeffs
-    ///    transform. The coefficients of this circuit should be taken from the plaintext ring of
-    ///    the scheme with modulus `t`.
+    ///    transform. It must be defined over the plaintext ring of the scheme with modulus `t`.
     ///  - `coeffs_to_slots_thin` is the circuit which is used to compute the Coeffs-to-Slots
-    ///    transform. The coefficients of this circuit should be taken from the plaintext ring of
-    ///    the scheme with modulus `p^e`.
-    ///  - `digit_extract` is the function used for digit extraction.
+    ///    transform. It must be defined over the plaintext ring of the scheme with modulus `p^e`.
+    ///  - `digit_extract` is the function used for digit extraction. It must be defined over the
+    ///    plaintext rings with moduli `p^r, ..., p^e`, and its first and last ring must match the
+    ///    rings of `slots_to_coeffs_thin` resp. `coeffs_to_slots_thin`.
     ///  - `slots_to_coeffs_rns_factors` is the number of RNS factors to use when computing the
     ///    Slots-to-Coeffs transform. More concretely, since the result of the Slots-to-Coeffs
     ///    transform does not have to have any noise budget left, the input ciphertext can be
@@ -77,41 +78,34 @@ where
     ///    noise growth caused by the Slots-to-Coeffs transform.
     ///
     /// The parameters corresponding to the plaintext space (i.e. `t = p^r`) are
-    /// implicitly given through the `digit_extract` parameter.
+    /// implicitly given through the rings of the `digit_extract` parameter.
     pub fn create(
         instantiation: &Inst,
-        original_plaintext_ring: PlaintextRing<Inst>,
-        intermediate_plaintext_ring: PlaintextRing<Inst>,
         C_master: CiphertextRing<Inst>,
-        slots_to_coeffs_thin: PlaintextCircuit<Inst::PlaintextRing>,
-        coeffs_to_slots_thin: PlaintextCircuit<Inst::PlaintextRing>,
-        digit_extract: DigitExtract<Inst::PlaintextRing>,
+        slots_to_coeffs_thin: BoundCircuit<PlaintextRing<Inst>>,
+        coeffs_to_slots_thin: BoundCircuit<PlaintextRing<Inst>>,
+        digit_extract: BoundDigitExtract<PlaintextRing<Inst>>,
         modswitch_strategy: Strategy,
         slots_to_coeffs_rns_factors: usize,
     ) -> Self {
-        let p = digit_extract.p();
-        let r = digit_extract.r();
-        let e = digit_extract.e();
-        let original_plaintext_ring = EncodedBGVPlaintextRingBase::new(original_plaintext_ring, C_master.clone());
-        let intermediate_plaintext_ring = EncodedBGVPlaintextRingBase::new(intermediate_plaintext_ring, C_master);
-        let plaintext_ring_hierarchy = ((r + 1)..e)
-            .map(|k| instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), k)))
-            .collect();
-        let coeffs_to_slots_thin = coeffs_to_slots_thin
-            .change_ring_uniform(|x| x.change_ring(|x| intermediate_plaintext_ring.get_ring().rev_delegate(x)));
-        let slots_to_coeffs_thin = slots_to_coeffs_thin
-            .change_ring_uniform(|x| x.change_ring(|x| original_plaintext_ring.get_ring().rev_delegate(x)));
-        let tmp_coprime_modulus_plaintext =
-            instantiation.create_plaintext_ring(ZZbig.add(ZZbig.pow(ZZbig.clone_el(&p), e), ZZbig.one()));
+        assert!(
+            slots_to_coeffs_thin.ring().get_ring() == digit_extract.ring_for_exponent(digit_extract.r()).get_ring(),
+            "Slots-to-Coeffs must be defined over the plaintext ring with modulus p^r"
+        );
+        assert!(
+            coeffs_to_slots_thin.ring().get_ring() == digit_extract.ring_for_exponent(digit_extract.e()).get_ring(),
+            "Coeffs-to-Slots must be defined over the plaintext ring with modulus p^e"
+        );
+        let tmp_coprime_modulus_plaintext = instantiation.create_plaintext_ring(ZZbig.add(
+            ZZbig.pow(ZZbig.clone_el(digit_extract.p()), digit_extract.e()),
+            ZZbig.one(),
+        ));
         Self {
+            coeffs_to_slots_thin: encode_circuit(coeffs_to_slots_thin, C_master.clone()),
+            slots_to_coeffs_thin: encode_circuit(slots_to_coeffs_thin, C_master),
             digit_extract,
-            coeffs_to_slots_thin,
-            slots_to_coeffs_thin,
-            plaintext_ring_hierarchy,
             slots_to_coeffs_rns_factors,
             modswitch_strategy,
-            original_plaintext_ring,
-            intermediate_plaintext_ring,
             tmp_coprime_modulus_plaintext,
         }
     }
@@ -174,16 +168,11 @@ where
         let e = r + v;
         event!(Level::INFO, p = %&ZZbig.format(&p), e = e, r = r, v = v);
 
-        let intermediate_plaintext_ring = instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), e));
-        let base_plaintext_ring = instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), r));
-        let plaintext_ring_hierarchy = ((r + 1)..e)
-            .map(|k| instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), k)))
-            .collect::<Vec<_>>();
-        let all_plaintext_rings = [&base_plaintext_ring]
-            .into_iter()
-            .chain(plaintext_ring_hierarchy.iter())
-            .chain([&intermediate_plaintext_ring])
-            .collect::<Vec<_>>();
+        let plaintext_ring = |k: usize| instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), k));
+        // rings are not necessarily `Clone`, so we create the rings that are owned by multiple
+        // objects multiple times; the bound objects only check for equality, so this is fine
+        let intermediate_plaintext_ring = plaintext_ring(e);
+        let base_plaintext_ring = plaintext_ring(r);
 
         let hypercube = HypercubeStructure::default_pow2_hypercube(
             intermediate_plaintext_ring.acting_galois_group(),
@@ -194,19 +183,24 @@ where
 
         let m = intermediate_plaintext_ring.number_ring().galois_group().m();
         let cost_model = instantiation.cost_model();
-        let slots_to_coeffs = create_circuit_cached(
-            &base_plaintext_ring,
+        let slots_to_coeffs = BoundCircuit::create_cached(
+            plaintext_ring(r),
             &filename_keys![slots2coeffs, m: m, p: &p, r: r, lvl: lin_transform_max_levels, cm: &cost_model],
             cache_dir,
             || pow2::slots_to_coeffs_thin(&base_H, lin_transform_max_levels, &cost_model),
         );
-        let coeffs_to_slots = create_circuit_cached(
-            &intermediate_plaintext_ring,
+        let coeffs_to_slots = BoundCircuit::create_cached(
+            plaintext_ring(e),
             &filename_keys![coeffs2slots, m: m, p: &p, e: e, lvl: lin_transform_max_levels, cm: &cost_model],
             cache_dir,
             || pow2::coeffs_to_slots_thin(&H, lin_transform_max_levels, &cost_model),
         );
-        let digit_extract = DigitExtract::new_default(&all_plaintext_rings, &H, digit_extract_error_bound, cache_dir);
+        let digit_extract = BoundDigitExtract::new_default(
+            (r..=e).map(plaintext_ring).collect(),
+            &H,
+            digit_extract_error_bound,
+            cache_dir,
+        );
 
         // a ciphertext that was just modulus-switched down has noise of canonical norm about
         // `t |s|_can`, which we bound by `t` times the expansion factor of the ring; the
@@ -228,8 +222,6 @@ where
 
         return Self::create(
             instantiation,
-            base_plaintext_ring,
-            intermediate_plaintext_ring,
             C_master.clone(),
             slots_to_coeffs,
             coeffs_to_slots,
@@ -294,16 +286,11 @@ where
         let e = r + v;
         event!(Level::INFO, p = %&ZZbig.format(&p), e = e, r = r, v = v);
 
-        let intermediate_plaintext_ring = instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), e));
-        let base_plaintext_ring = instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), r));
-        let plaintext_ring_hierarchy = ((r + 1)..e)
-            .map(|k| instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), k)))
-            .collect::<Vec<_>>();
-        let all_plaintext_rings = [&base_plaintext_ring]
-            .into_iter()
-            .chain(plaintext_ring_hierarchy.iter())
-            .chain([&intermediate_plaintext_ring])
-            .collect::<Vec<_>>();
+        let plaintext_ring = |k: usize| instantiation.create_plaintext_ring(ZZbig.pow(ZZbig.clone_el(&p), k));
+        // rings are not necessarily `Clone`, so we create the rings that are owned by multiple
+        // objects multiple times; the bound objects only check for equality, so this is fine
+        let intermediate_plaintext_ring = plaintext_ring(e);
+        let base_plaintext_ring = plaintext_ring(r);
 
         let hypercube = HypercubeStructure::halevi_shoup_hypercube(
             intermediate_plaintext_ring.acting_galois_group(),
@@ -314,19 +301,24 @@ where
 
         let m = intermediate_plaintext_ring.number_ring().galois_group().m();
         let cost_model = instantiation.cost_model();
-        let slots_to_coeffs = create_circuit_cached(
-            &base_plaintext_ring,
+        let slots_to_coeffs = BoundCircuit::create_cached(
+            plaintext_ring(r),
             &filename_keys![slots2coeffs, m: m, p: &p, r: r, lvl: lin_transform_max_levels, cm: &cost_model],
             cache_dir,
             || composite::slots_to_powcoeffs_thin(&base_H, lin_transform_max_levels, &cost_model),
         );
-        let coeffs_to_slots = create_circuit_cached(
-            &intermediate_plaintext_ring,
+        let coeffs_to_slots = BoundCircuit::create_cached(
+            plaintext_ring(e),
             &filename_keys![coeffs2slots, m: m, p: &p, e: e, lvl: lin_transform_max_levels, cm: &cost_model],
             cache_dir,
             || composite::powcoeffs_to_slots_thin(&H, lin_transform_max_levels, &cost_model),
         );
-        let digit_extract = DigitExtract::new_default(&all_plaintext_rings, &H, digit_extract_error_bound, cache_dir);
+        let digit_extract = BoundDigitExtract::new_default(
+            (r..=e).map(plaintext_ring).collect(),
+            &H,
+            digit_extract_error_bound,
+            cache_dir,
+        );
 
         // a ciphertext that was just modulus-switched down has noise of canonical norm about
         // `t |s|_can`, which we bound by `t` times the expansion factor of the ring; the
@@ -348,8 +340,6 @@ where
 
         return Self::create(
             instantiation,
-            base_plaintext_ring,
-            intermediate_plaintext_ring,
             C_master.clone(),
             slots_to_coeffs,
             coeffs_to_slots,
@@ -366,20 +356,14 @@ where
     Strategy: BGVModswitchStrategy<Inst>,
 {
     /// Replaces the digit extraction object used by this bootstrapper.
-    pub fn with_digit_extraction(self, new_digit_extraction: DigitExtract<Inst::PlaintextRing>) -> Self {
-        assert_el_eq!(ZZbig, self.digit_extract.p(), new_digit_extraction.p());
-        assert_eq!(self.digit_extract.r(), new_digit_extraction.r());
-        assert_eq!(self.digit_extract.e(), new_digit_extraction.e());
+    ///
+    /// Panics if `new_digit_extraction` is not defined over the same plaintext rings
+    /// as the current digit extraction.
+    pub fn with_digit_extraction(self, new_digit_extraction: BoundDigitExtract<PlaintextRing<Inst>>) -> Self {
+        assert!(self.digit_extract.same_rings(&new_digit_extraction));
         Self {
-            coeffs_to_slots_thin: self.coeffs_to_slots_thin,
             digit_extract: new_digit_extraction,
-            intermediate_plaintext_ring: self.intermediate_plaintext_ring,
-            plaintext_ring_hierarchy: self.plaintext_ring_hierarchy,
-            modswitch_strategy: self.modswitch_strategy,
-            original_plaintext_ring: self.original_plaintext_ring,
-            slots_to_coeffs_rns_factors: self.slots_to_coeffs_rns_factors,
-            tmp_coprime_modulus_plaintext: self.tmp_coprime_modulus_plaintext,
-            slots_to_coeffs_thin: self.slots_to_coeffs_thin,
+            ..self
         }
     }
 
@@ -394,50 +378,29 @@ where
     /// The plaintext ring w.r.t. which the output of noisy expansion is defined.
     /// This is also used for the coefficients-to-slots transform and at the beginning
     /// of digit extraction.
-    pub fn intermediate_plaintext_ring(&self) -> &PlaintextRing<Inst> {
-        self.intermediate_plaintext_ring.get_ring().plaintext_ring()
-    }
+    pub fn intermediate_plaintext_ring(&self) -> &PlaintextRing<Inst> { self.digit_extract.ring_for_exponent(self.e()) }
 
     /// The plaintext ring w.r.t. which the input ciphertext is defined.
-    pub fn base_plaintext_ring(&self) -> &PlaintextRing<Inst> {
-        self.original_plaintext_ring.get_ring().plaintext_ring()
-    }
+    pub fn base_plaintext_ring(&self) -> &PlaintextRing<Inst> { self.digit_extract.ring_for_exponent(self.r()) }
 
     /// The master ciphertext ring. All ciphertexts, including the output of bootstrapping,
     /// will be defined over downscaled version of this ciphertext ring, i.e. following the
     /// usual convention of [`ModulusAwareCiphertext`].
     pub fn master_ciphertext_ring(&self) -> &CiphertextRing<Inst> {
-        self.intermediate_plaintext_ring.get_ring().ciphertext_ring()
+        self.coeffs_to_slots_thin.ring().get_ring().ciphertext_ring()
     }
     /// Returns the sequence of plaintext rings `R/p^rR`, ..., `R/p^eR`, which are
     /// all plaintext rings used at some point during bootstrapping.
-    pub fn complete_plaintext_ring_sequence<'a>(&'a self) -> Vec<&'a PlaintextRing<Inst>> {
-        [self.base_plaintext_ring()]
-            .into_iter()
-            .chain(self.plaintext_ring_hierarchy.iter())
-            .chain([self.intermediate_plaintext_ring()])
-            .collect::<Vec<_>>()
-    }
+    pub fn complete_plaintext_ring_sequence(&self) -> &[PlaintextRing<Inst>] { self.digit_extract.rings() }
 
-    pub fn required_galois_keys(&self, P: &PlaintextRing<Inst>) -> Vec<GaloisGroupEl> {
+    pub fn required_galois_keys(&self) -> Vec<GaloisGroupEl> {
+        let galois_group = self.base_plaintext_ring().acting_galois_group();
         let mut result = Vec::new();
-        result.extend(
-            self.slots_to_coeffs_thin
-                .required_galois_keys(&P.acting_galois_group())
-                .into_iter(),
-        );
-        result.extend(
-            self.coeffs_to_slots_thin
-                .required_galois_keys(&P.acting_galois_group())
-                .into_iter(),
-        );
-        result.extend(
-            self.digit_extract
-                .required_galois_keys(&P.acting_galois_group())
-                .into_iter(),
-        );
-        result.sort_by_key(|g| P.acting_galois_group().representative(g));
-        result.dedup_by(|g, s| P.acting_galois_group().eq_el(g, s));
+        result.extend(self.slots_to_coeffs_thin.required_galois_keys());
+        result.extend(self.coeffs_to_slots_thin.required_galois_keys());
+        result.extend(self.digit_extract.required_galois_keys());
+        result.sort_by_key(|g| galois_group.representative(g));
+        result.dedup_by(|g, s| galois_group.eq_el(g, s));
         return result;
     }
 
@@ -491,9 +454,8 @@ where
         let C_master = self.master_ciphertext_ring();
         let dropped_rns_factors = RNSFactorIndexList::missing_from(C_input.base_ring(), C_master.base_ring());
         let never_modswitch = DefaultModswitchStrategy::never_modswitch();
-        let result = never_modswitch.evaluate_circuit(
+        let result = never_modswitch.evaluate_bound_circuit(
             &self.slots_to_coeffs_thin,
-            &self.original_plaintext_ring,
             P_base,
             C_master,
             &[ModulusAwareCiphertext {
@@ -613,9 +575,8 @@ where
     ) -> ModulusAwareCiphertext<Inst, Strategy> {
         let C_master = self.master_ciphertext_ring();
         let P_main = self.intermediate_plaintext_ring();
-        let result = self.modswitch_strategy.evaluate_circuit(
+        let result = self.modswitch_strategy.evaluate_bound_circuit(
             &self.coeffs_to_slots_thin,
-            &self.intermediate_plaintext_ring,
             P_main,
             C_master,
             &[ct],
@@ -647,11 +608,10 @@ where
         debug_sk: Option<&SecretKey<Inst>>,
     ) -> ModulusAwareCiphertext<Inst, Strategy> {
         let C_master = self.master_ciphertext_ring();
-        let plaintext_rings = self.complete_plaintext_ring_sequence();
+        let plaintext_rings = self.complete_plaintext_ring_sequence().iter().collect::<Vec<_>>();
         let result = self
             .digit_extract
-            .evaluate_bgv::<_, Inst, Strategy>(
-                &plaintext_rings,
+            .evaluate_bgv::<Inst, Strategy>(
                 &self.modswitch_strategy,
                 &plaintext_rings,
                 C_master,
@@ -797,6 +757,65 @@ where
     }
 }
 
+/// Converts a circuit over a BGV plaintext ring into a circuit over the corresponding
+/// [`EncodedBGVPlaintextRing`], which allows faster plaintext-ciphertext multiplications.
+fn encode_circuit<Inst: BGVInstantiation>(
+    circuit: BoundCircuit<PlaintextRing<Inst>>,
+    C_master: CiphertextRing<Inst>,
+) -> BoundCircuit<EncodedBGVPlaintextRing<Inst>> {
+    // `change_ring_unchecked()` would require the new ring before giving up the old one, but
+    // here the new ring takes ownership of the old one; hence we go through `into_parts()`
+    let (P, galois_group, circuit) = circuit.into_parts();
+    let encoded_ring = EncodedBGVPlaintextRingBase::new(P, C_master);
+    let circuit = circuit.change_ring_uniform(|x| x.change_ring(|x| encoded_ring.get_ring().rev_delegate(x)));
+    BoundCircuit::from_parts(encoded_ring, galois_group, circuit)
+}
+
+impl<S: RingStore> BoundDigitExtract<S> {
+    /// Evaluates the digit extraction function homomorphically on the given BGV ciphertext.
+    ///
+    /// `P` must contain the plaintext rings with moduli `p^r, ..., p^e`, over which the
+    /// computation is performed. Note that these are in general different from the rings
+    /// of the constants of this digit extraction (e.g. if those are `Z/p^iZ`).
+    ///
+    /// See also [`DigitExtract::evaluate_bgv()`].
+    pub fn evaluate_bgv<Inst, Strategy>(
+        &self,
+        modswitch_strategy: &Strategy,
+        P: &[&PlaintextRing<Inst>],
+        C_master: &CiphertextRing<Inst>,
+        input: ModulusAwareCiphertext<Inst, Strategy>,
+        rk: &RelinKey<Inst>,
+        gks: &[(GaloisGroupEl, KeySwitchKey<Inst>)],
+        debug_sk: Option<&SecretKey<Inst>>,
+    ) -> (
+        ModulusAwareCiphertext<Inst, Strategy>,
+        ModulusAwareCiphertext<Inst, Strategy>,
+    )
+    where
+        Inst: BGVInstantiation,
+        Strategy: BGVModswitchStrategy<Inst>,
+        S::Type: AsBGVPlaintext<Inst>,
+    {
+        if let Some(galois_group) = self.galois_group() {
+            assert!(
+                P.iter()
+                    .all(|P| P.acting_galois_group().get_group() == galois_group.get_group())
+            );
+        }
+        self.digit_extract().evaluate_bgv::<_, Inst, Strategy>(
+            self.rings(),
+            modswitch_strategy,
+            P,
+            C_master,
+            input,
+            rk,
+            gks,
+            debug_sk,
+        )
+    }
+}
+
 impl<R: ?Sized + RingBase> DigitExtract<R> {
     pub fn evaluate_bgv<S, Inst, Strategy>(
         &self,
@@ -906,10 +925,9 @@ mod test {
         let m = P2.int_hom().map(17 * 17 + 2 * 17 - 3);
         let ct = Pow2BGV::enc_sym(&P2, &C_master, &mut rng, &m, &sk, 3.2);
 
-        let digitextract = DigitExtract::new_digit_retain_based(&[P1.base_ring(), P2.base_ring()]);
+        let digitextract = BoundDigitExtract::new_digit_retain_based(vec![P1.base_ring(), P2.base_ring()]);
         let strategy = DefaultModswitchStrategy::<_, _, true>::new(NaiveBGVNoiseEstimator);
-        let (ct_high, ct_low) = digitextract.evaluate_bgv::<_, Pow2BGV, _>(
-            &[P1.base_ring(), P2.base_ring()],
+        let (ct_high, ct_low) = digitextract.evaluate_bgv::<Pow2BGV, _>(
             &strategy,
             &[&P1, &P2],
             &C_master,
@@ -984,7 +1002,7 @@ mod test {
             &C_master,
             &mut rng,
             &sk,
-            bootstrapper.required_galois_keys(&P),
+            bootstrapper.required_galois_keys(),
             &key_switch_params,
             3.2,
         );
@@ -1047,7 +1065,7 @@ mod test {
             &C_master,
             &mut rng,
             &sk,
-            bootstrapper.required_galois_keys(&P),
+            bootstrapper.required_galois_keys(),
             &key_switch_params,
             3.2,
         );
@@ -1122,7 +1140,7 @@ mod test {
             &C_master,
             &mut rng,
             &sk,
-            bootstrapper.required_galois_keys(&P),
+            bootstrapper.required_galois_keys(),
             &key_switch_params,
             3.2,
         );
@@ -1180,7 +1198,7 @@ mod test {
             &C_master,
             &mut rng,
             &sk,
-            bootstrapper.required_galois_keys(&P),
+            bootstrapper.required_galois_keys(),
             &key_switch_params,
             3.2,
         );
@@ -1239,7 +1257,7 @@ mod test {
             &C_master,
             &mut rng,
             &sk,
-            bootstrapper.required_galois_keys(&P),
+            bootstrapper.required_galois_keys(),
             &gk_params,
             3.2,
         );

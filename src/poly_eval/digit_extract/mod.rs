@@ -41,6 +41,10 @@ use crate::{NiceZn, ZZbig, ZZi64, filename_keys};
 
 mod serialization;
 
+/// Contains [`bound::BoundDigitExtract`], a self-contained wrapper around [`DigitExtract`]
+/// that stores the rings it is defined over.
+pub mod bound;
+
 /// Represents a digit extraction circuit, i.e. a [`PlaintextCircuit`] that, given `x in Z/p^kZ`
 /// for some `k`, computes outputs `f(x)_j` that are congruent to the lowest p-ary digit `lift(x
 /// cmod p)` modulo `p^(k_j)`, for various `k_j`.
@@ -116,10 +120,11 @@ where
     ///
     /// Uses internal heuristics to determine which polynomials and circuits to use.
     #[instrument(skip_all)]
-    pub fn new_default<C, S>(rings: &[S], _hypercube_iso: &C, B: Option<i64>, cache_dir: Option<&str>) -> Self
+    pub fn new_default<C, S, S2>(rings: &[S], _hypercube_iso: &C, B: Option<i64>, cache_dir: Option<&str>) -> Self
     where
-        C: Deref<Target = HypercubeIsomorphism<S>>,
+        C: Deref<Target = HypercubeIsomorphism<S2>>,
         S: RingStore<Type = R>,
+        S2: RingStore<Type = R>,
         R: SerializableElementRing,
     {
         let (p, r, v, e) = DigitExtract::get_p_r_v_e(rings.iter().map(RingExtensionStore::base_ring));
@@ -226,16 +231,6 @@ where
         }];
 
         return Self::new_with_circuits(rings.last().unwrap(), p, r, v, digit_extraction_circuits);
-    }
-
-    pub fn required_galois_keys(&self, galois_group: &Subgroup<CyclotomicGaloisGroup>) -> Vec<GaloisGroupEl> {
-        let mut result = Vec::new();
-        for circuit in &self.extraction_circuits {
-            result.extend(circuit.circuit.required_galois_keys(galois_group))
-        }
-        result.sort_by_key(|g| galois_group.representative(g));
-        result.dedup_by(|g, s| galois_group.eq_el(g, s));
-        return result;
     }
 }
 
@@ -475,6 +470,16 @@ impl<R: ?Sized + RingBase> DigitExtract<R> {
             p,
             e: r + v,
         }
+    }
+
+    pub fn required_galois_keys(&self, galois_group: &Subgroup<CyclotomicGaloisGroup>) -> Vec<GaloisGroupEl> {
+        let mut result = Vec::new();
+        for circuit in &self.extraction_circuits {
+            result.extend(circuit.circuit.required_galois_keys(galois_group))
+        }
+        result.sort_by_key(|g| galois_group.representative(g));
+        result.dedup_by(|g, s| galois_group.eq_el(g, s));
+        return result;
     }
 
     /// Returns `r`, i.e. the number of base-`p` digits in the final output.
