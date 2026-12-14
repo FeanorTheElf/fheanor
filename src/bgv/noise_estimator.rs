@@ -112,6 +112,18 @@ pub trait BGVNoiseEstimator<Params: BGVInstantiation>: Sized {
         P: &PlaintextRing<Params>,
         C: &CiphertextRing<Params>,
         sk: SecretKeyDistribution,
+        noise_sigma: f64,
+    ) -> CiphertextDescriptor<Params, Self>;
+
+    /// Describes the result of the noisy expansion step of bootstrapping, i.e. a ciphertext
+    /// `(c0, c1)` w.r.t. the secret key `s`, where `c0, c1` are lifts of generic elements of
+    /// the plaintext ring `P = R/tR`. Its critical quantity `c0 + c1 s` thus has size about
+    /// `t |s|_caninf`.
+    fn noisy_expansion(
+        &self,
+        P: &PlaintextRing<Params>,
+        C: &CiphertextRing<Params>,
+        sk: SecretKeyDistribution,
     ) -> CiphertextDescriptor<Params, Self>;
 
     /// Describes a transparent encryption of zero, see [`BGVInstantiation::transparent_zero()`].
@@ -237,8 +249,9 @@ pub trait BGVNoiseEstimator<Params: BGVInstantiation>: Sized {
         C: &CiphertextRing<Params>,
         m: &El<PlaintextRing<Params>>,
         sk: SecretKeyDistribution,
+        noise_sigma: f64,
     ) -> CiphertextDescriptor<Params, Self> {
-        self.hom_add_plain(P, C, m, &self.enc_sym_zero(P, C, sk))
+        self.hom_add_plain(P, C, m, &self.enc_sym_zero(P, C, sk, noise_sigma))
     }
 
     /// Noise equivalent of [`BGVInstantiation::hom_mul_plain()`].
@@ -504,19 +517,55 @@ fn add_scale<Params: BGVInstantiation>(
     }
 }
 
-/// An estimate of `log2(|s|_can)` when `s` is sampled from `C`.
+/// Heuristic estimate of `log2(sqrt(2 * n * ln(n)))`, see [`log2_can_norm_estimate()`].
+fn log2_caninf_norm_expansion(n: usize) -> f64 {
+    let n = n as f64;
+    0.5 * (2. * n * n.ln()).log2()
+}
+
+/// Heuristic estimate of `log2(|x|_caninf)` for a "random-looking" element `x` of a number ring
+/// of rank `n`, whose coefficients are bounded by `2^log2_coeff_bound` in absolute value. We use
+/// this for both Gaussian and uniformly random coefficients.
+fn log2_can_norm_estimate(n: usize, log2_coeff_bound: f64) -> f64 { log2_coeff_bound + log2_caninf_norm_expansion(n) }
+
+/// An estimate of `log2(|s|_caninf)` when `s` is sampled from `C`.
 fn log2_can_norm_sk_estimate<Params: BGVInstantiation>(C: &CiphertextRing<Params>, sk: SecretKeyDistribution) -> f64 {
+    let n = C.rank();
     match sk {
         SecretKeyDistribution::Custom(log2_can_norm) => log2_can_norm,
-        SecretKeyDistribution::SparseWithHwt(hwt) => (hwt as f64).log2(),
-        SecretKeyDistribution::UniformTernary => (C.rank() as f64).log2(),
+        SecretKeyDistribution::SparseWithHwt(hwt) => 0.5 * (2. * hwt as f64 * (n as f64).ln()).log2(),
+        SecretKeyDistribution::UniformTernary => log2_can_norm_estimate(n, 0.),
         SecretKeyDistribution::Zero => -f64::INFINITY,
     }
 }
 
-/// An estimate of `max_(x in P) log2( | shortest-lift(x) |_can )`.
-fn log2_can_norm_shortest_lift_estimate<Params: BGVInstantiation>(P: &PlaintextRing<Params>) -> f64 {
-    (P.rank() as f64).log2() + t_log2::<Params>(P)
+/// An estimate of `log2( | shortest-lift(x) |_caninf )` for a generic (i.e. not scalar)
+/// plaintext `x` in `P`; the coefficients of the shortest lift are bounded by `t/2`.
+fn log2_can_norm_plaintext_estimate<Params: BGVInstantiation>(P: &PlaintextRing<Params>) -> f64 {
+    log2_can_norm_estimate(P.rank(), t_log2::<Params>(P) - 1.)
+}
+
+/// An estimate of `log2(|e|_caninf)`, where `e = e0 + e1 s` is the error introduced by rounding
+/// a ciphertext in a BGV-style modulus-switch (including scaling down by the special modulus
+/// during key-switching). The rounding errors `e0, e1` have coefficients bounded by `t/2`.
+fn log2_can_norm_rounding_estimate<Params: BGVInstantiation>(
+    P: &PlaintextRing<Params>,
+    C: &CiphertextRing<Params>,
+    sk: SecretKeyDistribution,
+) -> f64 {
+    let log2_sk = log2_can_norm_sk_estimate::<Params>(C, sk);
+    log2_can_norm_estimate(C.rank(), t_log2::<Params>(P) - 1.) + log2_sum(0., log2_sk)
+}
+
+/// Computes `log2(2^lhs + 2^rhs)`, i.e. the bound on `log2|x + y|` given by the triangle
+/// inequality.
+fn log2_sum(lhs: f64, rhs: f64) -> f64 {
+    let max = f64::max(lhs, rhs);
+    let min = f64::min(lhs, rhs);
+    if min == -f64::INFINITY {
+        return max;
+    }
+    max + (1. + (min - max).exp2()).log2()
 }
 
 fn t_log2<Params: BGVInstantiation>(P: &PlaintextRing<Params>) -> f64 {
@@ -581,12 +630,10 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
     fn estimate_log2_relative_noise_level(
         &self,
         _P: &PlaintextRing<Params>,
-        C: &CiphertextRing<Params>,
+        _C: &CiphertextRing<Params>,
         ct: &CiphertextDescriptor<Params, Self>,
     ) -> f64 {
-        // we subtract `(C.rank() as f64).log2()`, since that should be about the difference between
-        // `l_inf` and canonical norm
-        ct.noise.log2_relative_critical_quantity - (C.rank() as f64).log2()
+        ct.noise.log2_relative_critical_quantity
     }
 
     fn clone_ct(
@@ -603,6 +650,18 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
     }
 
     fn enc_sym_zero(
+        &self,
+        P: &PlaintextRing<Params>,
+        C: &CiphertextRing<Params>,
+        sk: SecretKeyDistribution,
+        noise_sigma: f64,
+    ) -> CiphertextDescriptor<Params, Self> {
+        let result = t_log2::<Params>(P) + log2_can_norm_estimate(C.rank(), noise_sigma.log2())
+            - BigIntRing::RING.abs_log2_floor(C.base_ring().modulus()).unwrap() as f64;
+        Self::descriptor::<Params>(result, P.base_ring().one(), sk)
+    }
+
+    fn noisy_expansion(
         &self,
         P: &PlaintextRing<Params>,
         C: &CiphertextRing<Params>,
@@ -643,7 +702,7 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
         ct: &CiphertextDescriptor<Params, Self>,
     ) -> CiphertextDescriptor<Params, Self> {
         Self::descriptor::<Params>(
-            ct.noise.log2_relative_critical_quantity + log2_can_norm_shortest_lift_estimate::<Params>(P),
+            ct.noise.log2_relative_critical_quantity + log2_can_norm_plaintext_estimate::<Params>(P),
             P.base_ring().clone_el(&ct.implicit_scale),
             ct.sk,
         )
@@ -657,7 +716,7 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
         ct: &CiphertextDescriptor<Params, Self>,
     ) -> CiphertextDescriptor<Params, Self> {
         Self::descriptor::<Params>(
-            ct.noise.log2_relative_critical_quantity + log2_can_norm_shortest_lift_estimate::<Params>(P),
+            ct.noise.log2_relative_critical_quantity + log2_can_norm_plaintext_estimate::<Params>(P),
             P.base_ring().clone_el(&ct.implicit_scale),
             ct.sk,
         )
@@ -692,7 +751,7 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
                 self.merge_implicit_scale(P, C, rhs),
             ),
         };
-        let result = f64::max(
+        let result = log2_sum(
             lhs.noise.log2_relative_critical_quantity,
             rhs.noise.log2_relative_critical_quantity,
         );
@@ -714,27 +773,42 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
         let special_modulus_rns_factor_indices =
             RNSFactorIndexList::missing_from_subset(C.base_ring(), C_special.base_ring()).unwrap();
         let log2_q = BigIntRing::RING.abs_log2_ceil(C.base_ring().modulus()).unwrap() as f64;
-        let log2_largest_digit = switch_key
+
+        let log2_sum_half_digits = switch_key
             .digits
             .iter()
+            .filter(|digit| digit.iter().next().is_some())
             .map(|digit| {
                 digit
                     .iter()
                     .map(|i| *C_special.base_ring().at(i).modulus() as f64)
                     .map(f64::log2)
                     .sum::<f64>()
+                    - 1.
             })
-            .max_by(f64::total_cmp)
-            .unwrap();
+            .fold(-f64::INFINITY, log2_sum);
         let special_modulus_log2 = special_modulus_rns_factor_indices
             .iter()
             .map(|i| *C_special.base_ring().at(*i).modulus() as f64)
             .map(f64::log2)
             .sum::<f64>();
-        let result = f64::max(
+
+        // the key-switching noise is `sum_i d_i (t ksk_error_i) / special_modulus`
+        let key_switch_noise = t_log2::<Params>(P)
+            + log2_can_norm_estimate(C_special.rank(), log2_sum_half_digits)
+            + log2_can_norm_estimate(C_special.rank(), switch_key.sigma.log2())
+            - special_modulus_log2
+            - log2_q;
+
+        let rounding_noise = if special_modulus_rns_factor_indices.len() > 0 {
+            log2_can_norm_rounding_estimate::<Params>(P, C, switch_key.new_sk) - log2_q
+        } else {
+            -f64::INFINITY
+        };
+
+        let result = log2_sum(
             ct.noise.log2_relative_critical_quantity,
-            t_log2::<Params>(P) + log2_largest_digit - special_modulus_log2 + (C_special.rank() as f64).log2() * 2.
-                - log2_q,
+            log2_sum(key_switch_noise, rounding_noise),
         );
         Self::descriptor::<Params>(result, P.base_ring().clone_el(&ct.implicit_scale), switch_key.new_sk)
     }
@@ -746,9 +820,9 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
         Cold: &CiphertextRing<Params>,
         ct: &CiphertextDescriptor<Params, Self>,
     ) -> CiphertextDescriptor<Params, Self> {
-        let result = f64::max(
+        let result = log2_sum(
             ct.noise.log2_relative_critical_quantity,
-            t_log2::<Params>(P) + log2_can_norm_sk_estimate::<Params>(Cnew, ct.sk)
+            log2_can_norm_rounding_estimate::<Params>(P, Cnew, ct.sk)
                 - BigIntRing::RING.abs_log2_ceil(Cnew.base_ring().modulus()).unwrap() as f64,
         );
         Self::descriptor::<Params>(
@@ -841,6 +915,16 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for AlwaysZeroNoiseEsti
     }
 
     fn enc_sym_zero(
+        &self,
+        P: &PlaintextRing<Params>,
+        _C: &CiphertextRing<Params>,
+        sk: SecretKeyDistribution,
+        _sigma: f64,
+    ) -> CiphertextDescriptor<Params, Self> {
+        CiphertextDescriptor::new((), P.base_ring().one(), sk)
+    }
+
+    fn noisy_expansion(
         &self,
         P: &PlaintextRing<Params>,
         _C: &CiphertextRing<Params>,

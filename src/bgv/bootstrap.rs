@@ -575,7 +575,7 @@ where
                 ),
                 info: self
                     .modswitch_strategy
-                    .info_for_fresh_encryption(P_main, C_master, used_sk),
+                    .info_for_noisy_expansion(P_main, C_master, used_sk),
                 dropped_rns_factor_indices: RNSFactorIndexList::empty(),
             };
         };
@@ -916,7 +916,7 @@ mod test {
             ModulusAwareCiphertext {
                 data: ct,
                 dropped_rns_factor_indices: RNSFactorIndexList::empty(),
-                info: strategy.info_for_fresh_encryption(&P2, &C_master, SecretKeyDistribution::UniformTernary),
+                info: strategy.info_for_fresh_encryption(&P2, &C_master, SecretKeyDistribution::UniformTernary, 3.2),
             },
             &rk,
             &[],

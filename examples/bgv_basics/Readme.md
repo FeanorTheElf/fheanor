@@ -398,7 +398,7 @@ let enc_x_pow4 = modswitch_strategy.evaluate_circuit(
     &P,
     &C_initial,
     &[ModulusAwareCiphertext {
-        info: modswitch_strategy.info_for_fresh_encryption(&P, &C_initial, SecretKeyDistribution::UniformTernary),
+        info: modswitch_strategy.info_for_fresh_encryption(&P, &C_initial, SecretKeyDistribution::UniformTernary, 3.2),
         dropped_rns_factor_indices: RNSFactorIndexList::empty(),
         data: enc_x
     }],

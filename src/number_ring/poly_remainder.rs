@@ -221,11 +221,9 @@ where
             convolution: self.convolution.clone(),
             f_deg: self.f_deg,
             neg_mu: self.neg_mu.iter().map(|x| self.ring.clone_el(x)).collect(),
-            neg_mu_prep: self.convolution.prepare_convolution_operand(
-                &self.neg_mu,
-                Some(2 * mu_deg + 1),
-                &self.ring,
-            ),
+            neg_mu_prep: self
+                .convolution
+                .prepare_convolution_operand(&self.neg_mu, Some(2 * mu_deg + 1), &self.ring),
             q: self.q.iter().map(|x| self.ring.clone_el(x)).collect(),
             q_deg: self.q_deg,
             q_prep: self.convolution.prepare_convolution_operand(

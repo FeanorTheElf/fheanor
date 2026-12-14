@@ -161,6 +161,16 @@ pub trait BGVModswitchStrategy<Params: BGVInstantiation> {
         P: &PlaintextRing<Params>,
         C_master: &CiphertextRing<Params>,
         sk: SecretKeyDistribution,
+        sigma: f64,
+    ) -> Self::CiphertextInfo;
+
+    /// Returns the info that describes the result of the noisy expansion step of bootstrapping,
+    /// see [`BGVNoiseEstimator::noisy_expansion()`].
+    fn info_for_noisy_expansion(
+        &self,
+        P: &PlaintextRing<Params>,
+        C_master: &CiphertextRing<Params>,
+        sk: SecretKeyDistribution,
     ) -> Self::CiphertextInfo;
 
     fn clone_info(
@@ -183,11 +193,12 @@ pub trait BGVModswitchStrategy<Params: BGVInstantiation> {
         C_master: &CiphertextRing<Params>,
         ct: Ciphertext<Params>,
         sk: SecretKeyDistribution,
+        sigma: f64,
     ) -> ModulusAwareCiphertext<Params, Self> {
         ModulusAwareCiphertext {
             data: ct,
             dropped_rns_factor_indices: RNSFactorIndexList::empty(),
-            info: self.info_for_fresh_encryption(P, C_master, sk),
+            info: self.info_for_fresh_encryption(P, C_master, sk, sigma),
         }
     }
 
@@ -1369,8 +1380,18 @@ impl<Params: BGVInstantiation, N: BGVNoiseEstimator<Params>, const LOG: bool> BG
         P: &PlaintextRing<Params>,
         C: &CiphertextRing<Params>,
         sk: SecretKeyDistribution,
+        sigma: f64,
     ) -> <Self as BGVModswitchStrategy<Params>>::CiphertextInfo {
-        self.noise_estimator.enc_sym_zero(P, C, sk)
+        self.noise_estimator.enc_sym_zero(P, C, sk, sigma)
+    }
+
+    fn info_for_noisy_expansion(
+        &self,
+        P: &PlaintextRing<Params>,
+        C: &CiphertextRing<Params>,
+        sk: SecretKeyDistribution,
+    ) -> <Self as BGVModswitchStrategy<Params>>::CiphertextInfo {
+        self.noise_estimator.noisy_expansion(P, C, sk)
     }
 
     fn clone_info(
@@ -1424,7 +1445,7 @@ mod test {
             .map(|x| ModulusAwareCiphertext {
                 data: Pow2BGV::enc_sym(&P, &C, &mut rng, &x, &sk, 3.2),
                 dropped_rns_factor_indices: RNSFactorIndexList::empty(),
-                info: modswitch_strategy.info_for_fresh_encryption(&P, &C, SecretKeyDistribution::UniformTernary),
+                info: modswitch_strategy.info_for_fresh_encryption(&P, &C, SecretKeyDistribution::UniformTernary, 3.2),
             })
             .collect::<Vec<_>>();
 
@@ -1546,7 +1567,7 @@ mod test {
             .map(|x| ModulusAwareCiphertext {
                 data: Pow2BGV::enc_sym(&P, &C, &mut rng, &P.int_hom().map(*x), &sk, 3.2),
                 dropped_rns_factor_indices: RNSFactorIndexList::empty(),
-                info: modswitch_strategy.info_for_fresh_encryption(&P, &C, SecretKeyDistribution::UniformTernary),
+                info: modswitch_strategy.info_for_fresh_encryption(&P, &C, SecretKeyDistribution::UniformTernary, 3.2),
             })
             .collect::<Vec<_>>();
 
@@ -1632,7 +1653,12 @@ mod test {
                 &C,
                 &[ModulusAwareCiphertext {
                     dropped_rns_factor_indices: RNSFactorIndexList::empty(),
-                    info: modswitch_strategy.info_for_fresh_encryption(&P, &C, SecretKeyDistribution::UniformTernary),
+                    info: modswitch_strategy.info_for_fresh_encryption(
+                        &P,
+                        &C,
+                        SecretKeyDistribution::UniformTernary,
+                        3.2,
+                    ),
                     data: ct,
                 }],
                 Some(&rk),
@@ -1690,6 +1716,7 @@ mod test {
                             &P,
                             &C,
                             SecretKeyDistribution::UniformTernary,
+                            3.2,
                         ),
                         data: Pow2BGV::clone_ct(&P, &C, &ctxt),
                     }],
@@ -1728,6 +1755,7 @@ mod test {
                             &P,
                             &C,
                             SecretKeyDistribution::UniformTernary,
+                            3.2,
                         ),
                         data: Pow2BGV::clone_ct(&P, &C, &ctxt),
                     }],
@@ -1781,7 +1809,12 @@ mod test {
                 &C,
                 &[ModulusAwareCiphertext {
                     dropped_rns_factor_indices: RNSFactorIndexList::empty(),
-                    info: modswitch_strategy.info_for_fresh_encryption(&P, &C, SecretKeyDistribution::UniformTernary),
+                    info: modswitch_strategy.info_for_fresh_encryption(
+                        &P,
+                        &C,
+                        SecretKeyDistribution::UniformTernary,
+                        3.2,
+                    ),
                     data: Pow2BGV::clone_ct(&P, &C, &ct),
                 }],
                 Some(&rk),

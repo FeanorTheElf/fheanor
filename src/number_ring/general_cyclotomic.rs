@@ -21,8 +21,7 @@ use tracing::instrument;
 use crate::ntt::FheanorConvolution;
 use crate::number_ring::poly_remainder::CyclotomicPolyReducer;
 use crate::number_ring::*;
-use crate::DefaultConvolution;
-use crate::{FheanorAllocator, ZZi64, euler_phi, euler_phi_squarefree};
+use crate::{DefaultConvolution, FheanorAllocator, ZZi64, euler_phi, euler_phi_squarefree};
 
 /// Represents `Z[𝝵_m]` for an odd and squarefree `m`.
 pub struct OddSquarefreeCyclotomicNumberRing {
@@ -383,7 +382,6 @@ where
         assert_eq!(m as i64, n_factorization.iter().copied().product::<i64>());
         let rank = euler_phi_squarefree(&n_factorization) as usize;
 
-
         let fft_output_indices_to_indices = (0..fft_table.len())
             .scan(0, |state, i| {
                 let power = fft_table.unordered_fft_permutation(i);
@@ -546,21 +544,30 @@ mod test {
     #[test]
     fn test_mult_basis_to_small_basis_composite() {
         feanor_tracing::DelayedLogger::init_test();
-        // reducing `X^(m - 1)` requires all reduction steps, including Barett reduction for `m = 105, 1155`
+        // reducing `X^(m - 1)` requires all reduction steps, including Barett reduction for `m =
+        // 105, 1155`
         for m in [15, 105, 1155] {
             let number_ring = OddSquarefreeCyclotomicNumberRing::new(m);
             let p = largest_prime_leq_congruent_to_one(1 << 50, number_ring.mod_p_required_root_of_unity() as i64);
             let Fp = Zn::new(p.unwrap() as u64);
             let bases = number_ring.bases_mod_p(Fp);
             let ZZX = DensePolyRing::new(ZZi64, "X");
-            let expected = ZZX.div_rem_monic(ZZX.pow(ZZX.indeterminate(), m - 1), &number_ring.generating_poly(&ZZX)).1;
+            let expected = ZZX
+                .div_rem_monic(ZZX.pow(ZZX.indeterminate(), m - 1), &number_ring.generating_poly(&ZZX))
+                .1;
 
-            let mut actual = (0..bases.rank()).map(|i| Fp.int_hom().map((i == 1) as i32)).collect::<Vec<_>>();
+            let mut actual = (0..bases.rank())
+                .map(|i| Fp.int_hom().map((i == 1) as i32))
+                .collect::<Vec<_>>();
             bases.small_basis_to_mult_basis(&mut actual[..]);
             actual = actual.into_iter().map(|x| Fp.pow(x, m - 1)).collect();
             bases.mult_basis_to_small_basis(&mut actual[..]);
             for i in 0..bases.rank() {
-                assert_el_eq!(Fp, Fp.int_hom().map(*ZZX.coefficient_at(&expected, i) as i32), actual[i]);
+                assert_el_eq!(
+                    Fp,
+                    Fp.int_hom().map(*ZZX.coefficient_at(&expected, i) as i32),
+                    actual[i]
+                );
             }
         }
     }

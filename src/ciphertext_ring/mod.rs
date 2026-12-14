@@ -410,8 +410,7 @@ where
     return start..end;
 }
 
-type RNSRingElementMap<'a, R> =
-    Box<dyn 'a + Send + Sync + Fn(&<R as RingBase>::Element) -> <R as RingBase>::Element>;
+type RNSRingElementMap<'a, R> = Box<dyn 'a + Send + Sync + Fn(&<R as RingBase>::Element) -> <R as RingBase>::Element>;
 
 fn rns_moduli(rns_base: &zn_rns::Zn<Zn, BigIntRing>) -> Vec<Zn> { rns_base.as_iter().cloned().collect() }
 
