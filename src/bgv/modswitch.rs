@@ -1898,4 +1898,97 @@ mod test {
         assert!((0..4).all(|i| b[i] - c[i] + d[i] <= d.iter().copied().sum()));
         assert!((0..4).filter(|i| b[*i] - c[*i] + d[*i] != 0).count() <= 3);
     }
+
+    /// Evaluates a chain of homomorphic squarings using [`DefaultModswitchStrategy`] with
+    /// [`NaiveBGVNoiseEstimator`], until only two RNS factors are left (or decryption fails).
+    /// Returns the number of squarings that decrypted correctly.
+    ///
+    /// Also checks after every squaring that the noise estimate is not optimistic, i.e. that
+    /// the estimated noise budget does not exceed the actual noise budget.
+    fn square_chain_depth(log2_m: usize, t: i64, log2_q: Range<usize>, sk_distr: SecretKeyDistribution) -> usize {
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+
+        let mut rng = StdRng::from_seed([1; 32]);
+        let params = Pow2BGV::new(1 << log2_m);
+        let P = params.create_plaintext_ring(int_cast(t, ZZbig, ZZi64));
+        let C = params.create_ciphertext_ring(log2_q);
+        let sk = Pow2BGV::gen_sk(&C, &mut rng, sk_distr);
+        let rk = Pow2BGV::gen_rk(
+            &P,
+            &C,
+            &mut rng,
+            &sk,
+            &RNSGadgetVectorDigitIndices::select_digits(4, C.base_ring().len()),
+            3.2,
+        );
+        let strategy: DefaultModswitchStrategy<Pow2BGV, _, false> =
+            DefaultModswitchStrategy::new(NaiveBGVNoiseEstimator);
+        let square_circuit = PlaintextCircuit::mul(ZZi64)
+            .compose(PlaintextCircuit::identity(1, ZZi64).output_twice(ZZi64), ZZi64)
+            .change_ring_uniform(|x| Coefficient::from_int(int_cast(x.to_ring_el(ZZi64), ZZbig, ZZi64)));
+
+        let mut expected = P.int_hom().map(3);
+        let mut current = strategy.fresh_encryption(
+            &P,
+            &C,
+            Pow2BGV::enc_sym(&P, &C, &mut rng, &expected, &sk, 3.2),
+            sk_distr,
+            3.2,
+        );
+        let mut depth = 0;
+        while current.dropped_rns_factor_indices.len() + 2 < C.base_ring().len() {
+            current = strategy
+                .evaluate_circuit(&square_circuit, ZZbig, &P, &C, &[current], Some(&rk), &[], None)
+                .into_iter()
+                .next()
+                .unwrap();
+            expected = P.pow(expected, 2);
+
+            let C_current = Pow2BGV::mod_switch_down_C(&C, &current.dropped_rns_factor_indices);
+            let sk_current = Pow2BGV::mod_switch_sk(&C_current, &C, &sk);
+            let estimated_budget =
+                -strategy
+                    .noise_estimator
+                    .estimate_log2_relative_noise_level(&P, &C_current, &current.info);
+            let actual_budget = Pow2BGV::noise_budget(&P, &C_current, &current.data, &sk_current);
+            // allow one bit of slack, since `noise_budget()` rounds
+            assert!(
+                estimated_budget <= actual_budget as f64 + 1.,
+                "noise estimate is optimistic after {} squarings: estimated budget {}, actual budget {}",
+                depth + 1,
+                estimated_budget,
+                actual_budget
+            );
+            let decrypted = Pow2BGV::dec(
+                &P,
+                &C_current,
+                Pow2BGV::clone_ct(&P, &C_current, &current.data),
+                &sk_current,
+            );
+            if !P.eq_el(&expected, &decrypted) {
+                break;
+            }
+            depth += 1;
+        }
+        return depth;
+    }
+
+    /// Regression test for the multiplicative depth that [`DefaultModswitchStrategy`] achieves
+    /// with [`NaiveBGVNoiseEstimator`].
+    ///
+    /// The thresholds are deliberately not tight, so that reasonable changes to the noise
+    /// estimator don't break this test. However, an estimator that is too pessimistic causes the
+    /// strategy to drop an RNS factor before every multiplication, which significantly reduces the
+    /// achievable depth.
+    #[test]
+    fn test_modswitch_strategy_square_chain_depth() {
+        feanor_tracing::DelayedLogger::init_test();
+        let depth = square_chain_depth(11, 257, 790..800, SecretKeyDistribution::UniformTernary);
+        assert!(depth >= 12, "achieved only depth {}", depth);
+        let depth = square_chain_depth(12, 257, 790..800, SecretKeyDistribution::SparseWithHwt(64));
+        assert!(depth >= 12, "achieved only depth {}", depth);
+        let depth = square_chain_depth(11, 16, 590..600, SecretKeyDistribution::UniformTernary);
+        assert!(depth >= 11, "achieved only depth {}", depth);
+    }
 }

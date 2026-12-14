@@ -2,27 +2,6 @@ use std::borrow::Borrow;
 
 use crate::bgv::*;
 
-/// Before we say what this is, let's state what the problem is that
-/// we want to solve:
-/// Since our noise estimator is currently relatively bad, we might
-/// actually underestimate the noise of a ciphertext by some amount.
-/// For linear operations, this is not a problem, since this deviation
-/// won't grow too much. However, homomorphic multiplications will basically
-/// double the error every time: The multiplication result has critical
-/// quantity about `lhs_cq * rhs_cq`, so if we estimate `log2(lhs_cq)`
-/// resp. `log2(rhs_cq)` slightly wrong, the result will be estimated
-/// about twice as wrong.
-///
-/// To counter this, we just increase the estimate of the log2-size of
-/// the input critical quantities by this factor, which means we will
-/// perform in general more modulus-switching, and the worst-case error
-/// growth will be limited. Note that overestimating the actual error
-/// is not really a problem.
-///
-/// This factor is chosen experimentally, and we hopefully won't need
-/// it anymore once we get a better noise estimator.
-const HEURISTIC_FACTOR_MUL_INPUT_NOISE: f64 = 1.2;
-
 /// Shorthand for the type of an implicit scale value, i.e. an element of `Z/tZ`.
 type ImplicitScale<Params> = <<Params as BGVInstantiation>::PlaintextZnRing as RingBase>::Element;
 
@@ -844,7 +823,6 @@ impl<Params: BGVInstantiation> BGVNoiseEstimator<Params> for NaiveBGVNoiseEstima
         let log2_q = BigIntRing::RING.abs_log2_ceil(C.base_ring().modulus()).unwrap() as f64;
         let result =
             (lhs.noise.log2_relative_critical_quantity + rhs.noise.log2_relative_critical_quantity + 2. * log2_q)
-                * HEURISTIC_FACTOR_MUL_INPUT_NOISE
                 - log2_q;
         let result_no_relin = Self::descriptor::<Params>(
             result,
