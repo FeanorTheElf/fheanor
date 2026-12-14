@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "fheanor"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "append-only-vec",
  "feanor-math",
